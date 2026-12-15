@@ -1,0 +1,40 @@
+# Dataset grezzi e file binari generati
+dati_iniziali/
+data_bin/
+*.las
+*.laz
+*.bin
+*.zip
+
+# Report binari di profiling Nsight (esportare i CSV sintetici in results/)
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+*.sqlite
+
+# Ambiente Python e Jupyter
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Artefatti di compilazione C / C++ / CUDA
+build/
+bin/
+*.o
+*.so
+*.a
+*.out
+*.exe
+*.ptx
+*.cubin
+
+# File temporanei / editor / OS
+.DS_Store
+*.swp
+*~
+.vscode/
+
+# Istruzioni locali agente AI
+GEMINI.md
