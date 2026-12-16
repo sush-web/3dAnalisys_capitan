@@ -1,6 +1,6 @@
-# Roadmap Tecnica Completa (v2) — Analisi Geometrica 3D di El Capitan
+# Roadmap Tecnica Completa (v3) — Analisi Geometrica 3D di El Capitan
 
-Questa guida descrive **che cosa dobbiamo fare in ogni fase**, **perché lo facciamo** (quale problema risolve e cosa andrebbe storto altrimenti) e **come lo implementiamo e verifichiamo in pratica**, in linea con la proposta inviata ai docenti e con [GEMINI.md](file:///home/sush/Documenti/SushVault/SushVault/Università/Corsi/Sistemi%20accelerati/Progetto/GEMINI.md). Dove un comportamento prestazionale è atteso, è formulato come **ipotesi**: **le misure decidono**.
+Questa guida descrive **che cosa dobbiamo fare in ogni fase**, **perché lo facciamo** (quale problema risolve e cosa andrebbe storto altrimenti) e **come lo implementiamo e verifichiamo in pratica**, in linea con la proposta **approvata dal prof. Fabio Tosi il 16/12/2026** e con [GEMINI.md](../GEMINI.md). Dove un comportamento prestazionale è atteso, è formulato come **ipotesi**: **le misure decidono**.
 
 > [!NOTE]
 > **Chiarimento lessicale rapido:** distinguiamo due concetti con nomi simili:
@@ -15,12 +15,12 @@ Questa guida descrive **che cosa dobbiamo fare in ogni fase**, **perché lo facc
 flowchart LR
     LAS[".las grezzo<br/>(~59M punti)"] --> P0["Fase 0: Preprocessing Python<br/>Ritaglio parete + Proiezione 0.01°<br/>→ .bin (~25M punti)"]
     P0 --> K1["Kernel 1 (Stencil 2D W×W)<br/>Covarianza centrata + PCA 3×3<br/>→ Normali, Inclinazione, Curvatura, Planarità"]
-    K1 --> K2["Kernel 2 (Istogrammi 2D per zona G×G)<br/>Proiezione equiareale di Schmidt<br/>→ Densità poli / famiglie fratture"]
+    K1 --> K2["Kernel 2 (Istogrammi 2D per zona G×G)<br/>Proiezione equiareale di Schmidt<br/>→ Mappa di densità poli (famiglie opzionali)"]
     K1 --> VIS["Fase 8: Mappe geologiche<br/>& Analisi multiscala"]
     K2 --> VIS
 ```
 
-Ogni implementazione (CPU Seq, CPU SIMD, CUDA Kernel 1 `v0→v4`, CUDA Kernel 2 `v0→v1`) segue sempre lo stesso ciclo:
+Ogni implementazione (CPU Seq, CPU SIMD, CUDA Kernel 1 `v0→v5`, CUDA Kernel 2 `v0→v1`) segue sempre lo stesso ciclo:
 **Ipotesi basata su misure → Implementazione pulita → Verifica correttezza numerica vs baseline CPU → Profiling (`ncu`/`nsys`) → Interpretazione.**
 
 ---
@@ -137,12 +137,12 @@ Con $\lambda_1 \ge \lambda_2 \ge \lambda_3 \ge 0$ e $\vec{n} = (n_x, n_y, n_z)$ 
 
 ## Fase 2 — CPU SIMD (Modulo 1 — `simd/`)
 
-- **Cos'è e a cosa serve:** sulla CPU locale (**AMD Ryzen 7 5825U**, supporto **AVX2 + FMA**) un registro `YMM` contiene **8 `float` contemporanei** (256 bit). Con `_mm256_fmadd_ps` eseguiamo 8 moltiplicazioni + 8 somme in una sola istruzione.
+- **Cos'è e a cosa serve:** sulle nostre CPU locali (**PC fisso AMD Ryzen 5 9600X** con AVX2 + FMA + AVX-512, oppure **portatile AMD Ryzen 7 5825U** con AVX2 + FMA) un registro `YMM` (AVX2) contiene **8 `float` contemporanei** (256 bit). Con `_mm256_fmadd_ps` eseguiamo 8 moltiplicazioni + 8 somme in una sola istruzione. *(Eventuale estensione AVX-512 sul 9600X solo se coerente con la CPU scelta per tutti i benchmark CPU.)*
 - **Layout SoA:** passiamo da AoS a **SoA** (`X[]`, `Y[]`, `Z[]`, `valid[]`) per caricare 8 pixel adiacenti sulla stessa riga con una sola `_mm256_loadu_ps`.
 - **Strategia di vettorizzazione del Kernel 1:**
   - Vettorizziamo il **doppio ciclo $O(W^2)$ sulla finestra** (8 pixel contigui per iterazione, uno per lane), usando confronti e maschere AVX2 (`_mm256_cmp_ps`, `_mm256_and_ps`) senza `if` per validità e distanza 3D, e `_mm256_fmadd_ps` per accumulare le 6 componenti della covarianza.
   - Poiché **AVX2 non dispone di istruzioni hardware per `acos`/`cos`**, l'eigensolver analitico a fine finestra resta **scalare per lane** (su ciascuno degli 8 pixel). Misureremo con profiling CPU quanto pesa l'eigensolver al variare di $W$ (ci aspettiamo che incida a `W=5` e diventi marginale a `W=21`).
-- **Rigore sperimentale sul portatile:** sul Ryzen 7 5825U il turbo boost dipende da temperatura e alimentazione → eseguire **sempre con alimentatore collegato**, profilo energetico fisso, warm-up iniziale, più ripetizioni (riportando mediana e variabilità), sempre sulla **stessa macchina** per `seq -O3` e `simd -O3 -mavx2 -mfma`, verificando cosa auto-vettorizza già GCC (`-fopt-info-vec`).
+- **Rigore sperimentale:** scegliere **una sola macchina** per tutta la batteria CPU (`seq -O3` e `simd -O3 -mavx2 -mfma`, mai mescolare fisso e portatile; sul portatile usare alimentatore collegato e profilo energetico fisso; sul fisso il 9600X garantisce frequenze più stabili), eseguire warm-up iniziale, più ripetizioni (riportando mediana e variabilità) e verificare cosa auto-vettorizza già GCC (`-fopt-info-vec`).
 
 ---
 
@@ -154,7 +154,7 @@ Con $\lambda_1 \ge \lambda_2 \ge \lambda_3 \ge 0$ e $\vec{n} = (n_x, n_y, n_z)$ 
 
 ---
 
-## Fase 4 — Ottimizzazioni Incrementali CUDA del Kernel 1 (`v1 → v4`)
+## Fase 4 — Ottimizzazioni Incrementali CUDA del Kernel 1 (`v1 → v5`)
 
 Una sola modifica misurabile per volta; nessuna ottimizzazione viene data per scontata finché `ncu` non la conferma.
 
@@ -179,6 +179,14 @@ Una sola modifica misurabile per volta; nessuna ottimizzazione viene data per sc
 ### `v4` — Occupancy, Resource Tuning e Thread Coarsening *(estensione se c'è tempo)*
 - Tuning di `blockDim` e registri (`--ptxas-options=-v` / `__launch_bounds__`), e test di **thread coarsening** (2 o 4 pixel/thread per ridurre il rapporto halo/pixel utili), mantenendo sempre la covarianza centrata.
 
+### `v5` — Confronto Algoritmico (richiesta del prof. Tosi): Stencil Diretto $O(W^2)$ vs Separabile $O(W)$ e/o Immagini Integrali (SAT) $O(1)$
+- **Motivazione:** nello stencil diretto ogni pixel esegue $O(W^2)$ iterazioni ($25, 81, 225, 441$ per $W \in \{5, 9, 15, 21\}$). Esprimendo la covarianza tramite 10 somme di finestra (`n`, `Σx, Σy, Σz`, `Σxx, Σxy, Σxz, Σyy, Σyz, Σzz`), il calcolo diventa:
+  - **Separabile (`1×W` + `W×1`):** $O(W)$ operazioni per pixel ($10, 18, 30, 42$), con scrittura/lettura in memoria globale di un buffer intermedio a 10 canali tra le due passate (shared memory 1D con halo lungo righe e poi colonne).
+  - **Immagini Integrali / Summed Area Tables (SAT):** prefix sum 2D (scan per righe + scan per colonne sui 10 canali) seguita da **4 lookup per finestra → $O(1)$ per pixel** indipendentemente da $W$ (a fronte del costo fisso della prefix sum e di un'impronta in memoria di 10 canali).
+- **Due vincoli tecnici fondamentali da misurare e discutere all'orale:**
+  1. **Differenza semantica (soglia di discontinuità 3D):** il filtro $\|\vec{p}_j - \vec{p}_c\| \le \tau$ dipende dal pixel centrale $\vec{p}_c$, quindi **non è separabile né esprimibile via SAT**. Separabile e SAT sommano tutti i pixel **validi** nella finestra (solo maschera `valid ∈ {0, 1}`). Oltre al confronto di speedup su $W \in \{5, 9, 15, 21\}$, confronteremo anche la **differenza geometrica** (errore angolare/curvatura rispetto allo stencil diretto con soglia $\tau$): ci attendiamo coincidenza sulle zone continue e discrepanze concentrate sui salti di profondità / bordi di occlusione.
+  2. **Stabilità numerica e trade-off FP64 su T4:** la formula $\text{Cov} = \frac{1}{n}\sum p_i p_i^T - \bar{p}\bar{p}^T$ su coordinate grezze (~700 m) in FP32 subisce cancellazione catastrofica (e nelle SAT le somme cumulative arrivano a ~$10^{12}$). È quindi obbligatorio **traslare prima le coordinate rispetto a un'origine locale della parete** (es. baricentro globale) e usare **accumulatori FP64** (obbligatorio su SAT; sul separabile misureremo sia FP32 traslato sia FP64 contro il baseline centrato). Sulla T4 (`sm_75`, dove FP64 = 1/32 FP32) emerge un trade-off reale tra complessità asintotica ($O(1)$ / $O(W)$ vs $O(W^2)$), traffico di memoria dei 10 canali e costo FP64 (confrontabile eventualmente su A100 dove FP64 = 1/2 FP32).
+
 ---
 
 ## Fase 4b — Kernel 2: Densità sullo Stereogramma per Zone (`v0` → `v1`)
@@ -198,7 +206,7 @@ Kernel su interi con operazioni atomiche (non si applica il Roofline FLOP/s; val
 ## Fase 5 — Roofline Model (Kernel 1)
 
 - Analisi su **Nsight Compute** (riferita ai limiti reali della **Tesla T4**: banda DRAM ~320 GB/s, picco FP32 ~8.1 TFLOP/s, Ridge Point ~25.3 FLOP/Byte):
-  1. Traiettoria **`v0 → v2/v4`** a $W$ fissato (verifica aumento prestazioni e riduzione byte DRAM).
+  1. Traiettoria **`v0 → v5`** a $W$ fissato (verifica aumento prestazioni, riduzione byte DRAM e cambio di regime con separabile/SAT).
   2. Traiettoria al variare di **$W \in \{5, 9, 15, 21\}$** (verifica dell'ipotesi di transizione **memory-bound → compute-bound** al crescere dell'intensità aritmetica).
 
 ---
@@ -216,7 +224,7 @@ Kernel su interi con operazioni atomiche (non si applica il Roofline FLOP/s; val
 ## Fase 7 — Scaling Dataset e Parametri + Crossover Point
 
 - **Scaling solo per ritaglio (crop)** alla risoluzione nativa `0.010°`: es. ~250K, 1M, 5M, 12M, ~25M pixel validi, testati su $W \in \{5, 9, 15, 21\}$.
-- Confronto omogeneo tra **CPU Seq `-O3`** (Ryzen 7), **CPU SIMD** (Ryzen 7) e **GPU CUDA** (Colab T4 — *mai mescolare GPU diverse nello stesso grafico!*) per individuare **soglia di saturazione GPU** e **crossover point** (solo kernel ed end-to-end).
+- Confronto omogeneo tra **CPU Seq `-O3`**, **CPU SIMD** (entrambi sulla stessa CPU locale dichiarata, es. Ryzen 5 9600X del PC fisso oppure Ryzen 7 5825U del portatile — *mai mescolare CPU diverse*) e **GPU CUDA** (Colab T4 o cluster HPC DISI — *mai mescolare GPU diverse nello stesso grafico!*) per individuare **soglia di saturazione GPU** e **crossover point** (solo kernel ed end-to-end).
 
 ---
 
@@ -236,21 +244,22 @@ Figure chiare e verificabili per la presentazione (12–13 minuti, ~15 slide):
 ### 1. Perimetro e Priorità (vincolo presentazione 12–13 min / ~15 slide)
 - **Nucleo indispensabile (da chiudere per primo, solido al 100%):**
   - Fase 0 (preprocessing + check aliasing + superfici sintetiche 3D a 700 m) e Fase 1 (baseline C `-O3` per entrambi i kernel + validatore).
-  - Fase 2: CPU SIMD (`AVX2/FMA` sul loop covarianza + rigore misure laptop).
-  - Fase 3–4: Kernel 1 CUDA **`v0 → v2`** (`AoS → SoA → Shared Memory 16×16/32×8`) + **studio numerico FP32 vs FP64** (covarianza centrata vs non centrata + quoziente di Rayleigh).
-  - Fase 4b: Kernel 2 CUDA **`v0 → v1`** (atomiche globali → privatizzazione shared memory per zone, analisi al variare di `G`).
+  - Fase 2: CPU SIMD (`AVX2/FMA` sul loop covarianza + rigore misure CPU).
+  - Fase 3–4: Kernel 1 CUDA **`v0 → v2`** (`AoS → SoA → Shared Memory 16×16/32×8`) + **studio numerico FP32 vs FP64** (covarianza centrata vs non centrata + quoziente di Rayleigh) + **`v5` confronto algoritmico richiesto dal docente** (stencil diretto $O(W^2)$ vs separabile $O(W)$ e/o immagini integrali SAT $O(1)$ su $W \in \{5, 9, 15, 21\}$, con analisi numerica e geometrica sui bordi).
+  - Fase 4b: Kernel 2 CUDA **`v0 → v1`** (atomiche globali → privatizzazione shared memory per zone, analisi al variare di `G`) fino alla **mappa di densità sullo stereogramma**.
   - Fase 5–7–8: Roofline del Kernel 1, ripartizione tempi con trasferimenti (`H2D/Kernel/D2H` + pinned) per ogni `W`, scaling per crop & crossover point, mappe geologiche + stereogrammi per zona.
 - **Estensioni (solo se il nucleo sopra è già validato e profilato):**
+  - Individuazione automatica delle **famiglie di fratture** (clustering / estrazione picchi sullo stereogramma — esplicitamente non obbligatoria per il prof. Tosi).
   - Kernel 1 `v3` completo (branchless, `rsqrtf`) e `v4` (thread coarsening / tuning).
   - CUDA Stream multi-fascia con halo su `nsys`.
   - Kernel 2 `v2` con aggregazione warp (`__match_any_sync`).
-  - Confronto architetturale sul cluster DISI (es. T4 vs A100 su FP32/FP64).
+  - Confronto architetturale sul cluster DISI (es. T4 vs A100 su FP32/FP64, particolarmente interessante per `v5` separabile/SAT).
 
 ### 2. Divisione del Lavoro in Coppia (sicura per l'orale di entrambi i moduli)
 Evitiamo la divisione "uno solo SIMD, uno solo CUDA" (entrambi devono difendere codice CUDA e metriche di profiling all'orale):
 - **Insieme (Settimana 1):** Fase 0 (preprocessing, controllo aliasing, superfici sintetiche 3D) + Fase 1 (baseline C `-O3` per entrambi i kernel + validatore).
 - **In parallelo (Settimane 2–3):**
   - **Persona A:** Modulo 1 **CPU SIMD** (`simd/`) + **Kernel 2 CUDA** (`v0 → v1` per zone + profiling).
-  - **Persona B:** **Kernel 1 CUDA** (`v0 → v2` + esperimento FP32/FP64/Rayleigh + Roofline).
+  - **Persona B:** **Kernel 1 CUDA** (`v0 → v2` + esperimento FP32/FP64/Rayleigh + **`v5` separabile/SAT** + Roofline).
   - **Revisione incrociata obbligatoria:** prima di congelare i risultati, ognuno legge e si fa spiegare riga per riga il codice e i report `ncu` dell'altro.
 - **Insieme (Settimana 4):** Scaling per crop, ripartizione trasferimenti/pinned (ed eventuali estensioni), visualizzazioni Fase 8, sintesi slide (~15 slide) e prova tempi (12–13 min).

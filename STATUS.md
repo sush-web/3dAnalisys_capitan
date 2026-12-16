@@ -7,11 +7,13 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 
 ## 1. Stato Attuale
 - **Fase corrente:** Fase 0 (setup completato, ispezione `.las` completata; da scrivere script di ritaglio + Range Image `.bin` e superfici sintetiche).
-- **Proposta ai docenti:** mail preparata in [mail.txt](mail.txt) — in attesa di conferma/risposta dai docenti (verificare se già inviata).
+- **Proposta ai docenti:** **APPROVATA** dal prof. Fabio Tosi (risposta del 16/12/2026):
+  - Arrivare fino alla **mappa di densità sullo stereogramma** (Kernel 1 + Kernel 2 obbligatori).
+  - Individuazione automatica delle **famiglie di fratture** dichiarata **non obbligatoria** (solo se avanza tempo).
+  - **Nuova richiesta sul Kernel 1:** confrontare lo **stencil diretto $O(W^2)$** con una **versione separabile $O(W)$** o con **immagini integrali (SAT) $O(1)$**.
 - **Prossimo passo immediato:**
-  1. Verificare esito mail ai docenti.
-  2. Scrivere `preprocessing/build_range_image.py` (ritaglio `z > 30 m` & `sqrt(x²+y²) > 400 m`, proiezione sferica nativa `0.010°`, controllo aliasing su `valid`/collisioni, export `.bin` + PNG RGB).
-  3. Scrivere `preprocessing/generate_synthetics.py` (superfici sintetiche 3D a ~700 m con e senza rumore 5 mm, passate dalla stessa proiezione: piano verticale, placca 45°, strapiombo 120°, diedro 90°, piano obliquo).
+  1. Scrivere `preprocessing/build_range_image.py` (ritaglio `z > 30 m` & `sqrt(x²+y²) > 400 m`, proiezione sferica nativa `0.010°`, controllo aliasing su `valid`/collisioni, export `.bin` + PNG RGB).
+  2. Scrivere `preprocessing/generate_synthetics.py` (superfici sintetiche 3D a ~700 m con e senza rumore 5 mm, passate dalla stessa proiezione: piano verticale, placca 45°, strapiombo 120°, diedro 90°, piano obliquo).
 
 ---
 
@@ -21,18 +23,19 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 | Dispositivo | CPU / Estensioni | GPU | Ruolo previsto |
 |---|---|---|---|
 | **Portatile (Linux)** | AMD Ryzen 7 5825U (8C/16T, AVX2 + FMA) | Integrata Radeon (no CUDA) | Sviluppo, preprocessing, eventuale CPU Seq/SIMD *(collegato a corrente, profilo fisso)* |
-| **PC Fisso (casa)** | *Da compilare alla prima sessione (`lscpu`)* | *Da compilare (`nvidia-smi`)* | Sviluppo / eventuali benchmark dedicati |
-| **Google Colab** | vCPU condivise *(evitare per benchmark CPU)* | NVIDIA Tesla T4 (`sm_75`) | Profiling CUDA (`ncu`, `nsys`) e serie principali `v0 → v4`, Kernel 2, Roofline |
-| **Cluster HPC DISI** *(opzionale)* | — | A100 (`sm_80`) / L40 / H100 | Eventuale confronto architetturale esplicito (es. FP32 vs FP64 T4 vs A100) |
+| **PC Fisso (casa)** | AMD Ryzen 5 9600X (6C/12T, AVX2 + FMA + AVX-512) | AMD Radeon RX 9070 XT ASUS Prime *(no CUDA)* | Sviluppo, preprocessing, benchmark dedicati CPU Seq/SIMD *(non mescolare con il portatile)* |
+| **Google Colab** | vCPU condivise *(evitare per benchmark CPU)* | NVIDIA Tesla T4 (`sm_75`) | Ambiente principale CUDA: profiling (`ncu`, `nsys`) e serie `v0 → v5`, Kernel 2, Roofline |
+| **Cluster HPC DISI** *(se disponibile)* | — | A100 (`sm_80`) / L40 / H100 | Alternativa omogenea o confronto architetturale esplicito (es. FP32 vs FP64 su T4 vs A100, rilevante per SAT/separabile) |
 
 ---
 
-## 3. Decisioni Tecniche Congelate (vedi `docs/roadmap_tecnica.md` v2)
+## 3. Decisioni Tecniche Congelate (vedi `docs/roadmap_tecnica.md` v3)
 - **Ritaglio parete prima della proiezione:** `z > 30 m` AND `sqrt(x² + y²) > 400 m` → **24,818,858 punti** di parete (elimina ~34M punti di prato/alberi/cime pini e 2,819 residui di fondovalle che aggiungevano ~407 righe vuote in basso nella Range Image).
 - **Range Image 2D:** **una sola risoluzione nativa (`0.010°`)**, centrata su `-X` (`θ = atan2(y, -x)`, `φ = atan2(z, sqrt(x²+y²))`), collisioni risolte con z-buffer (`min r`). Scaling in Fase 7 **solo per crop** alla risoluzione nativa.
 - **Due kernel CUDA obbligatori:**
   - **Kernel 1:** stencil 2D $W \times W$ ($W \in \{5, 9, 15, 21\}$), covarianza 3×3 **centrata** (1 passata su $\vec{p}_i - \vec{p}_c$ + correzione baricentro), autovalori analitici + **quoziente di Rayleigh** ($\lambda_3 = \vec{n}^T C \vec{n}$), normale orientata verso scanner `(0,0,0)`.
-  - **Kernel 2:** densità sullo stereogramma di Schmidt (emisfero inferiore $n_z \le 0$, disco già di raggio 1, **istogrammi per zona `hist[zone][G*G]`** con privatizzazione in Shared Memory, assi `-X, +Y, +Z`).
+    - **Confronto algoritmico aggiunto su richiesta del prof. Tosi:** confrontare lo stencil diretto $O(W^2)$ con **versione separabile $O(W)$** (`1×W` + `W×1`) e/o **immagini integrali (SAT) $O(1)$** su $W \in \{5, 9, 15, 21\}$. Vincoli da verificare e discutere: (a) separabile/SAT non supportano la soglia di discontinuità 3D dipendente da $p_c$ (solo maschera `valid`) → confronto prestazionale + impatto sui bordi; (b) 10 canali (`n, Σp, Σpp^T`) richiedono **coordinate traslate rispetto a origine locale + FP64** (obbligatorio su SAT; da verificare FP32 traslato vs FP64 sul separabile).
+  - **Kernel 2:** densità sullo stereogramma di Schmidt (emisfero inferiore $n_z \le 0$, disco già di raggio 1, **istogrammi per zona `hist[zone][G*G]`** con privatizzazione in Shared Memory, assi `-X, +Y, +Z`). Individuazione automatica delle famiglie di fratture **opzionale** (solo se avanza tempo).
 - **Divisione coppia (sicura per l'orale):** Fase 0 + 1 insieme; poi **Persona A = CPU SIMD + Kernel 2 CUDA**, **Persona B = Kernel 1 CUDA**, con code review incrociata obbligatoria.
 
 ---
@@ -41,17 +44,17 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 - [x] Setup repository Git + GitHub (`3dAnalisys_capitan`)
 - [x] Estrazione `.las` e ispezione statistica (`preprocessing/inspect_las.py`)
 - [x] Roadmap tecnica completa e revisione incrociata (`docs/roadmap_tecnica.md` v2)
-- [x] Bozza mail di proposta ai docenti (`mail.txt`)
+- [x] Proposta inviata e **approvata** dal prof. Fabio Tosi (`mail.txt`, risposta 16/12/2026)
 - [ ] **Fase 0:** `build_range_image.py` (`.bin` + controllo RGB/aliasing) + `generate_synthetics.py`
 - [ ] **Fase 1:** Baseline C `-O3` (`seq/`) per Kernel 1 e Kernel 2 + validatore numerico
 - [ ] **Fase 2:** CPU SIMD (`simd/`, SoA + AVX2/FMA sul loop covarianza)
 - [ ] **Fase 3:** CUDA Naïve Kernel 1 (`cuda_v0_naive/`, AoS + profiling `ncu`)
-- [ ] **Fase 4:** Ottimizzazioni Kernel 1 (`v1` SoA → `v2` Shared Memory `16×16`/`32×8` + studio FP32/FP64/Rayleigh → eventuali `v3`/`v4`)
+- [ ] **Fase 4:** Ottimizzazioni Kernel 1 (`v1` SoA → `v2` Shared Memory `16×16`/`32×8` + studio FP32/FP64/Rayleigh → eventuali `v3`/`v4` → **`v5` Separabile $O(W)$ e/o Immagini Integrali SAT $O(1)$ vs Stencil diretto $O(W^2)$**)
 - [ ] **Fase 4b:** Kernel 2 CUDA (`v0` atomiche globali → `v1` privatizzazione Shared Memory per zone)
-- [ ] **Fase 5:** Roofline Model Kernel 1 (`v0 → v2/v4` e al variare di `W`)
+- [ ] **Fase 5:** Roofline Model Kernel 1 (`v0 → v5` e al variare di `W`)
 - [ ] **Fase 6:** Ripartizione tempi (`Preprocessing`, `H2D`, `Kernel 1`, `Kernel 2`, `D2H`) per ogni `W` + Pinned Memory (+ eventuali CUDA Stream su `nsys`)
 - [ ] **Fase 7:** Scaling per crop (250K → 25M) e `W ∈ {5,9,15,21}` + Crossover point CPU SIMD vs GPU
-- [ ] **Fase 8:** Mappe geologiche, confronto multiscala, stereogrammi di Schmidt per zona e slide (12–13 min)
+- [ ] **Fase 8:** Mappe geologiche, confronto multiscala, stereogrammi di Schmidt per zona (famiglie di fratture opzionali) e slide (12–13 min)
 
 ---
 
@@ -71,6 +74,10 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 
 ### Sessione 2 — 2026-12-16 (Portatile, Linux)
 - Configurato flusso multi-dispositivo (portatile ↔ PC fisso): creato `STATUS.md`, riabilitato il tracciamento Git di `GEMINI.md` (tolto da `.gitignore`) e aggiunta regola di lettura/aggiornamento automatico di `STATUS.md` in `GEMINI.md`.
+
+### Sessione 3 — 2026-12-16 (PC Fisso, Linux)
+- **Hardware PC fisso registrato:** `AMD Ryzen 5 9600X` (6C/12T, AVX2 + FMA + AVX-512) + `AMD Radeon RX 9070 XT` ASUS Prime (no CUDA) → CUDA esclusivamente su Google Colab (Tesla T4) o Cluster HPC DISI se disponibile. Ambiente `.venv` e `dati_iniziali/` già pronti anche sul fisso.
+- **Risposta docenti ricevuta (prof. Fabio Tosi):** proposta approvata; scope obbligatorio fino alla mappa di densità sullo stereogramma (famiglie di fratture opzionali); aggiunto confronto sul Kernel 1 tra **stencil diretto $O(W^2)$** e **versione separabile $O(W)$ / immagini integrali (SAT) $O(1)$**. Aggiornati `GEMINI.md`, `STATUS.md` e `docs/roadmap_tecnica.md` (v3).
 
 ---
 
