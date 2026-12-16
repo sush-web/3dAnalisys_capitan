@@ -6,14 +6,15 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 ---
 
 ## 1. Stato Attuale
-- **Fase corrente:** Fase 0 (setup completato, ispezione `.las` completata; da scrivere script di ritaglio + Range Image `.bin` e superfici sintetiche).
+- **Fase corrente:** **Fase 1** — Fase 0 completata (`elcapitan_native.bin` + PNG + 10 `.bin` sintetici + test unitari). Si entra nel codice **C (`seq/`)**.
 - **Proposta ai docenti:** **APPROVATA** dal prof. Fabio Tosi (risposta del 16/12/2026):
   - Arrivare fino alla **mappa di densità sullo stereogramma** (Kernel 1 + Kernel 2 obbligatori).
   - Individuazione automatica delle **famiglie di fratture** dichiarata **non obbligatoria** (solo se avanza tempo).
   - **Nuova richiesta sul Kernel 1:** confrontare lo **stencil diretto $O(W^2)$** con una **versione separabile $O(W)$** o con **immagini integrali (SAT) $O(1)$**.
 - **Prossimo passo immediato:**
-  1. Scrivere `preprocessing/build_range_image.py` (ritaglio `z > 30 m` & `sqrt(x²+y²) > 400 m`, proiezione sferica nativa `0.010°`, controllo aliasing su `valid`/collisioni, export `.bin` + PNG RGB).
-  2. Scrivere `preprocessing/generate_synthetics.py` (superfici sintetiche 3D a ~700 m con e senza rumore 5 mm, passate dalla stessa proiezione: piano verticale, placca 45°, strapiombo 120°, diedro 90°, piano obliquo).
+  1. Scrivere il loader C condiviso in `common/` per leggere il formato `.bin` (`EC3D`, header 64 B + `x, y, z, valid, rgb`, in layout AoS e SoA).
+  2. Implementare la baseline C `-O3` in `seq/` per **Kernel 1** (finestra $W \times W$, filtro `valid` + soglia discontinuità 3D $\tau$, covarianza centrata 3×3, autovalori analitici + Rayleigh, normale verso scanner, inclinazione/curvatura/planarità/linearità) e **Kernel 2** (proiezione equiareale di Schmidt + istogramma per zone).
+  3. Validare `seq/` sui 10 `.bin` sintetici (`data_bin/synthetics/ground_truth.json`) e raccogliere i primi tempi di riferimento su `data_bin/elcapitan_native.bin` per $W \in \{5, 9, 15, 21\}$.
 
 ---
 
@@ -43,9 +44,9 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 ## 4. Checklist Avanzamento Fasi
 - [x] Setup repository Git + GitHub (`3dAnalisys_capitan`)
 - [x] Estrazione `.las` e ispezione statistica (`preprocessing/inspect_las.py`)
-- [x] Roadmap tecnica completa e revisione incrociata (`docs/roadmap_tecnica.md` v2)
+- [x] Roadmap tecnica completa e revisione incrociata (`docs/roadmap_tecnica.md` v3)
 - [x] Proposta inviata e **approvata** dal prof. Fabio Tosi (`mail.txt`, risposta 16/12/2026)
-- [ ] **Fase 0:** `build_range_image.py` (`.bin` + controllo RGB/aliasing) + `generate_synthetics.py`
+- [x] **Fase 0:** `build_range_image.py` (`.bin` + controllo RGB/aliasing + test unitari `tests/test_build_range_image.py`) + `generate_synthetics.py` (10 `.bin` sintetici + `ground_truth.json`)
 - [ ] **Fase 1:** Baseline C `-O3` (`seq/`) per Kernel 1 e Kernel 2 + validatore numerico
 - [ ] **Fase 2:** CPU SIMD (`simd/`, SoA + AVX2/FMA sul loop covarianza)
 - [ ] **Fase 3:** CUDA Naïve Kernel 1 (`cuda_v0_naive/`, AoS + profiling `ncu`)
@@ -78,6 +79,12 @@ File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
 ### Sessione 3 — 2026-12-16 (PC Fisso, Linux)
 - **Hardware PC fisso registrato:** `AMD Ryzen 5 9600X` (6C/12T, AVX2 + FMA + AVX-512) + `AMD Radeon RX 9070 XT` ASUS Prime (no CUDA) → CUDA esclusivamente su Google Colab (Tesla T4) o Cluster HPC DISI se disponibile. Ambiente `.venv` e `dati_iniziali/` già pronti anche sul fisso.
 - **Risposta docenti ricevuta (prof. Fabio Tosi):** proposta approvata; scope obbligatorio fino alla mappa di densità sullo stereogramma (famiglie di fratture opzionali); aggiunto confronto sul Kernel 1 tra **stencil diretto $O(W^2)$** e **versione separabile $O(W)$ / immagini integrali (SAT) $O(1)$**. Aggiornati `GEMINI.md`, `STATUS.md` e `docs/roadmap_tecnica.md` (v3).
+- **Fase 0 completata e verificata:**
+  - Implementato e revisionato (con 4 fix da review Claude Code: `np.rint`, coerenza `H`/`W` senza `clip`, `np.unique` per `hit_count`, z-buffer deterministico con `np.lexsort` + dedup `first`) `preprocessing/build_range_image.py` + suite di test `tests/test_build_range_image.py` (`3/3 OK`).
+  - Generato `data_bin/elcapitan_native.bin` (`610.9 MB`, tempo totale `9.01 s` su Ryzen 5 9600X): griglia **`4,921 × 8,136`** (`40,037,256` pixel), **`21,288,335` pixel validi** (`53.17%`), `3,530,523` collisioni risolte (`14.23%`), baricentro `(-713.64, -44.46, 423.00) m`.
+  - Verifica visiva/aliasing (`results/fase0_previews/range_image_rgb.png`, `range_image_hits.png`, `range_image_hits_zoom500.png`): parete pulita senza terreno (in basso solo sagome vuote degli alberi rimossi); nello zoom `500×500` rilevate bande diagonali periodiche ogni ~33 px (`10.05%` vuoti, `4.72%` doppi) dovute al tilt (~`0.45°`) e passo reale (~`0.0103°`) dello scanner Riegl (confermate identiche prima/dopo `rint`).
+  - Implementato `preprocessing/generate_synthetics.py`: generati 10 `.bin` (`200×200`, `valid=100%`, a ~700 m, `clean` + `noisy5mm`) per `vertical_90`, `slab_45`, `overhang_120`, `dihedral_90`, `oblique_75` (`ds_horiz = 50.0 cm` vs `12.2 cm` frontale) + `data_bin/synthetics/ground_truth.json`.
+  - Rimossi commenti e codice morto dagli script Python di Fase 0 (preferenza utente: codice pulito senza commenti).
 
 ---
 

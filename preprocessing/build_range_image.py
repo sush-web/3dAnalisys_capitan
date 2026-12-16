@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""
-Fase 0 — Costruzione della Range Image 2D nativa da LiDAR terrestre (.las).
-
-Pipeline:
-  1. Passata 1 (streaming a chunk): applica il ritaglio parete
-       z > z_min  AND  sqrt(x^2 + y^2) > r_horiz_min
-     e calcola il bounding box angolare esatto (theta_min, theta_max, phi_min, phi_max)
-     in coordinate sferiche centrate sullo scanner (0, 0, 0) e su -X:
-       theta = atan2(y, -x)               (azimut: cresce da sinistra a destra)
-       phi   = atan2(z, sqrt(x^2 + y^2))  (elevazione: cresce dal basso verso l'alto)
-  2. Allocazione della griglia 2D (H x W) al passo angolare nativo (default 0.010 deg):
-       row = 0 -> cima (phi_max),  row = H-1 -> base (phi_min)
-       col = 0 -> sinistra (theta_min),  col = W-1 -> destra (theta_max)
-  3. Passata 2 (streaming a chunk): proiezione sulla griglia 2D con z-buffer (min r)
-     in caso di collisione e conteggio esatto dei punti per pixel (hit_count).
-  4. Diagnostica di aliasing (righe/colonne vuote o doppie in una zona centrale di roccia).
-  5. Export:
-       - File binario .bin (header 64 byte + float32 x, y, z + uint8 valid + uint8 rgb)
-       - PNG di controllo: RGB della parete, mappa di validità/collisioni e zoom centrale.
-"""
 
 import argparse
 import math
@@ -30,29 +10,8 @@ import laspy
 import numpy as np
 from PIL import Image
 
-
-# Header binario fisso da 64 byte (little-endian, tutti i campi allineati a 4 byte):
-#   magic[4]      = b"EC3D"
-#   version       = uint32 (1)
-#   H, W          = uint32, uint32
-#   valid_count   = uint32
-#   theta_min     = float32 (rad)
-#   phi_min       = float32 (rad)
-#   phi_max       = float32 (rad)
-#   step_rad      = float32 (rad)
-#   mean_x/y/z    = float32 x 3 (baricentro globale dei punti validi, utile per SAT/separabile)
-#   padding[16]   = 16 byte a zero
 HEADER_STRUCT = struct.Struct("<4sIIIIfffffff16s")
 assert HEADER_STRUCT.size == 64
-
-
-def compute_spherical(x: np.ndarray, y: np.ndarray, z: np.ndarray):
-    """Calcola distanza orizzontale, distanza 3D r e angoli (theta, phi) in radianti."""
-    horiz = np.hypot(x, y)
-    r = np.hypot(horiz, z)
-    theta = np.arctan2(y, -x)
-    phi = np.arctan2(z, horiz)
-    return horiz, r, theta, phi
 
 
 def pass1_bounds(
@@ -61,7 +20,6 @@ def pass1_bounds(
     r_horiz_min: float,
     chunk_size: int,
 ):
-    """Prima passata: trova i limiti angolari esatti dei punti di parete ritagliati."""
     th_min = math.inf
     th_max = -math.inf
     ph_min = math.inf
@@ -110,9 +68,8 @@ def pass2_project(
     W: int,
     theta_min: float,
     phi_max: float,
-    step_rad: float,
+    inv_step: float,
 ):
-    """Seconda passata: proietta i punti sulla griglia (H, W) con z-buffer (min r)."""
     n_pix = H * W
     grid_x = np.zeros(n_pix, dtype=np.float32)
     grid_y = np.zeros(n_pix, dtype=np.float32)
@@ -121,8 +78,6 @@ def pass2_project(
     grid_rgb = np.zeros((n_pix, 3), dtype=np.uint8)
     best_r = np.full(n_pix, np.inf, dtype=np.float32)
     hit_count = np.zeros(n_pix, dtype=np.uint32)
-
-    inv_step = 1.0 / step_rad
 
     with laspy.open(las_path) as reader:
         has_rgb = all(
@@ -149,17 +104,19 @@ def pass2_project(
             theta = np.arctan2(ym, -xm)
             phi = np.arctan2(zm, hm)
 
-            # Indici interi di riga (0 = cima) e colonna (0 = sinistra)
-            col = np.floor((theta - theta_min) * inv_step).astype(np.int64)
-            row = np.floor((phi_max - phi) * inv_step).astype(np.int64)
-            np.clip(col, 0, W - 1, out=col)
-            np.clip(row, 0, H - 1, out=row)
+            col = np.rint((theta - theta_min) * inv_step).astype(np.int64)
+            row = np.rint((phi_max - phi) * inv_step).astype(np.int64)
+            if col.min() < 0 or col.max() >= W or row.min() < 0 or row.max() >= H:
+                raise ValueError(
+                    f"Indice fuori griglia: col in [{int(col.min())}, {int(col.max())}] "
+                    f"(atteso [0, {W - 1}]), row in [{int(row.min())}, {int(row.max())}] "
+                    f"(atteso [0, {H - 1}])"
+                )
             idx = row * W + col
 
-            # Conteggio esatto di tutti i punti che cadono in ogni pixel (per check aliasing)
-            hit_count += np.bincount(idx, minlength=n_pix).astype(np.uint32)
+            uniq, cnt = np.unique(idx, return_counts=True)
+            hit_count[uniq] += cnt.astype(np.uint32)
 
-            # Z-buffer vettorizzato: teniamo solo i punti piu vicini del miglior r attuale
             closer = r < best_r[idx]
             if not np.any(closer):
                 continue
@@ -171,26 +128,28 @@ def pass2_project(
             z_c = zm[closer].astype(np.float32)
 
             if has_rgb:
-                # LAS 1.3 memorizza RGB 8-bit nel byte alto di uint16 (valori 0..65280 -> >> 8)
                 red = (np.asarray(chunk.red)[mask][closer] >> 8).astype(np.uint8)
                 green = (np.asarray(chunk.green)[mask][closer] >> 8).astype(np.uint8)
                 blue = (np.asarray(chunk.blue)[mask][closer] >> 8).astype(np.uint8)
 
-            # Ordiniamo per r DECRESCENTE: in caso di piu punti sullo stesso pixel nello
-            # stesso chunk, l'ultimo scritto vince ed e garantito avere r minimo.
-            order = np.argsort(r_c)[::-1]
-            idx_o = idx_c[order]
+            order = np.lexsort((r_c, idx_c))
+            idx_s = idx_c[order]
+            first = np.empty(idx_s.size, dtype=bool)
+            first[0] = True
+            first[1:] = idx_s[1:] != idx_s[:-1]
+            sel = order[first]
+            idx_sel = idx_c[sel]
 
-            best_r[idx_o] = r_c[order]
-            grid_x[idx_o] = x_c[order]
-            grid_y[idx_o] = y_c[order]
-            grid_z[idx_o] = z_c[order]
-            grid_valid[idx_o] = 1
+            best_r[idx_sel] = r_c[sel]
+            grid_x[idx_sel] = x_c[sel]
+            grid_y[idx_sel] = y_c[sel]
+            grid_z[idx_sel] = z_c[sel]
+            grid_valid[idx_sel] = 1
 
             if has_rgb:
-                grid_rgb[idx_o, 0] = red[order]
-                grid_rgb[idx_o, 1] = green[order]
-                grid_rgb[idx_o, 2] = blue[order]
+                grid_rgb[idx_sel, 0] = red[sel]
+                grid_rgb[idx_sel, 1] = green[sel]
+                grid_rgb[idx_sel, 2] = blue[sel]
 
     return (
         grid_x.reshape(H, W),
@@ -214,12 +173,10 @@ def save_bin(
     phi_max: float,
     step_rad: float,
 ) -> tuple[float, float, float]:
-    """Salva la Range Image nel formato binario .bin (header 64 B + array contigui)."""
     H, W = grid_valid.shape
     mask = grid_valid == 1
     valid_count = int(np.count_nonzero(mask))
 
-    # Baricentro globale dei punti validi calcolato in float64 per precisione
     mean_x = float(grid_x[mask].astype(np.float64).mean())
     mean_y = float(grid_y[mask].astype(np.float64).mean())
     mean_z = float(grid_z[mask].astype(np.float64).mean())
@@ -258,7 +215,6 @@ def check_aliasing_and_save_previews(
     grid_valid: np.ndarray,
     hit_count: np.ndarray,
 ) -> None:
-    """Stampa diagnostica di collisioni/aliasing e salva PNG di verifica visiva."""
     H, W = grid_valid.shape
     n_pix = H * W
     n_zero = int(np.count_nonzero(hit_count == 0))
@@ -274,7 +230,6 @@ def check_aliasing_and_save_previews(
     print(f"  hit >  2 (multi):   {n_gt2:10,} ({100.0 * n_gt2 / n_pix:5.2f}%)")
     print(f"  max hit/pixel:      {int(hit_count.max())}")
 
-    # Analisi su una finestra centrale 500x500 (dove dovrebbe esserci roccia continua)
     r0 = max(0, H // 2 - 250)
     r1 = min(H, r0 + 500)
     c0 = max(0, W // 2 - 250)
@@ -294,7 +249,6 @@ def check_aliasing_and_save_previews(
 
     preview_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Anteprima RGB (ridimensionata a larghezza max 2400 px per apertura rapida)
     img_rgb = Image.fromarray(grid_rgb, mode="RGB")
     scale = min(1.0, 2400.0 / W)
     if scale < 1.0:
@@ -306,7 +260,6 @@ def check_aliasing_and_save_previews(
     rgb_path = preview_dir / "range_image_rgb.png"
     img_rgb_small.save(rgb_path)
 
-    # 2. Mappa collisioni (nero=0, verde=1, giallo=2, rosso>=3)
     vis = np.zeros((H, W, 3), dtype=np.uint8)
     vis[hit_count == 1] = (40, 180, 99)
     vis[hit_count == 2] = (241, 196, 15)
@@ -322,51 +275,35 @@ def check_aliasing_and_save_previews(
     hits_path = preview_dir / "range_image_hits.png"
     img_hits_small.save(hits_path)
 
-    # 3. Zoom 1:1 sulla patch centrale (500x500 pixel nativi, senza alcun resize!)
     zoom_path = preview_dir / "range_image_hits_zoom500.png"
     Image.fromarray(vis[r0:r1, c0:c1], mode="RGB").save(zoom_path)
 
     print(f"\nPNG di controllo salvati in: {preview_dir}/")
     print(f"  - {rgb_path.name}")
     print(f"  - {hits_path.name}")
-    print(f"  - {zoom_path.name} (zoom 1:1 senza resize per ispezione aliasing)")
+    print(f"  - {zoom_path.name}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Fase 0: costruisce la Range Image 2D nativa (.bin + PNG) dal .las."
-    )
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--las",
         type=Path,
         default=Path("dati_iniziali/ElCapitan_20220504_1800.las"),
-        help="File .las di input",
     )
     parser.add_argument(
         "--out-bin",
         type=Path,
         default=Path("data_bin/elcapitan_native.bin"),
-        help="File binario .bin di output",
     )
     parser.add_argument(
         "--preview-dir",
         type=Path,
         default=Path("results/fase0_previews"),
-        help="Cartella per i PNG di verifica visiva",
     )
-    parser.add_argument("--z-min", type=float, default=30.0, help="Soglia z minima [m]")
-    parser.add_argument(
-        "--r-horiz-min",
-        type=float,
-        default=400.0,
-        help="Soglia distanza orizzontale sqrt(x^2+y^2) minima [m]",
-    )
-    parser.add_argument(
-        "--step-deg",
-        type=float,
-        default=0.010,
-        help="Passo angolare nativo [gradi] (default: 0.010)",
-    )
+    parser.add_argument("--z-min", type=float, default=30.0)
+    parser.add_argument("--r-horiz-min", type=float, default=400.0)
+    parser.add_argument("--step-deg", type=float, default=0.010)
     parser.add_argument("--chunk-size", type=int, default=2_000_000)
     args = parser.parse_args()
 
@@ -383,8 +320,9 @@ def main() -> None:
     t_pass1 = time.perf_counter() - t1
 
     step_rad = math.radians(args.step_deg)
-    W = int(math.floor((th_max - th_min) / step_rad)) + 1
-    H = int(math.floor((ph_max - ph_min) / step_rad)) + 1
+    inv_step = 1.0 / step_rad
+    W = int(np.rint((th_max - th_min) * inv_step)) + 1
+    H = int(np.rint((ph_max - ph_min) * inv_step)) + 1
 
     print("\n=== PASSATA 1 — BOUNDS PARETE ===")
     print(f"Punti totali LAS:   {total_pts:,}")
@@ -403,7 +341,7 @@ def main() -> None:
         W,
         th_min,
         ph_max,
-        step_rad,
+        inv_step,
     )
     t_pass2 = time.perf_counter() - t2
     valid_count = int(np.count_nonzero(grid_valid))
