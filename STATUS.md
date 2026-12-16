@@ -1,0 +1,89 @@
+# STATUS — Stato Avanzamento Progetto El Capitan LiDAR
+
+File di coordinamento tra **portatile**, **PC fisso** e lavoro in coppia.
+**Regola di sessione:** all'inizio di ogni sessione fare `git pull` e leggere questo file; a fine sessione aggiornarlo prima di `git commit && git push`.
+
+---
+
+## 1. Stato Attuale
+- **Fase corrente:** Fase 0 (setup completato, ispezione `.las` completata; da scrivere script di ritaglio + Range Image `.bin` e superfici sintetiche).
+- **Proposta ai docenti:** mail preparata in [mail.txt](mail.txt) — in attesa di conferma/risposta dai docenti (verificare se già inviata).
+- **Prossimo passo immediato:**
+  1. Verificare esito mail ai docenti.
+  2. Scrivere `preprocessing/build_range_image.py` (ritaglio `z > 30 m` & `sqrt(x²+y²) > 400 m`, proiezione sferica nativa `0.010°`, controllo aliasing su `valid`/collisioni, export `.bin` + PNG RGB).
+  3. Scrivere `preprocessing/generate_synthetics.py` (superfici sintetiche 3D a ~700 m con e senza rumore 5 mm, passate dalla stessa proiezione: piano verticale, placca 45°, strapiombo 120°, diedro 90°, piano obliquo).
+
+---
+
+## 2. Ambienti Hardware Registrati
+> **Regola sperimentale:** non mescolare MAI nello stesso grafico o tabella misure prese su CPU diverse (es. portatile vs fisso) o GPU diverse (es. Colab T4 vs GPU locale vs cluster DISI). Dichiarare sempre la macchina usata.
+
+| Dispositivo | CPU / Estensioni | GPU | Ruolo previsto |
+|---|---|---|---|
+| **Portatile (Linux)** | AMD Ryzen 7 5825U (8C/16T, AVX2 + FMA) | Integrata Radeon (no CUDA) | Sviluppo, preprocessing, eventuale CPU Seq/SIMD *(collegato a corrente, profilo fisso)* |
+| **PC Fisso (casa)** | *Da compilare alla prima sessione (`lscpu`)* | *Da compilare (`nvidia-smi`)* | Sviluppo / eventuali benchmark dedicati |
+| **Google Colab** | vCPU condivise *(evitare per benchmark CPU)* | NVIDIA Tesla T4 (`sm_75`) | Profiling CUDA (`ncu`, `nsys`) e serie principali `v0 → v4`, Kernel 2, Roofline |
+| **Cluster HPC DISI** *(opzionale)* | — | A100 (`sm_80`) / L40 / H100 | Eventuale confronto architetturale esplicito (es. FP32 vs FP64 T4 vs A100) |
+
+---
+
+## 3. Decisioni Tecniche Congelate (vedi `docs/roadmap_tecnica.md` v2)
+- **Ritaglio parete prima della proiezione:** `z > 30 m` AND `sqrt(x² + y²) > 400 m` → **24,818,858 punti** di parete (elimina ~34M punti di prato/alberi/cime pini e 2,819 residui di fondovalle che aggiungevano ~407 righe vuote in basso nella Range Image).
+- **Range Image 2D:** **una sola risoluzione nativa (`0.010°`)**, centrata su `-X` (`θ = atan2(y, -x)`, `φ = atan2(z, sqrt(x²+y²))`), collisioni risolte con z-buffer (`min r`). Scaling in Fase 7 **solo per crop** alla risoluzione nativa.
+- **Due kernel CUDA obbligatori:**
+  - **Kernel 1:** stencil 2D $W \times W$ ($W \in \{5, 9, 15, 21\}$), covarianza 3×3 **centrata** (1 passata su $\vec{p}_i - \vec{p}_c$ + correzione baricentro), autovalori analitici + **quoziente di Rayleigh** ($\lambda_3 = \vec{n}^T C \vec{n}$), normale orientata verso scanner `(0,0,0)`.
+  - **Kernel 2:** densità sullo stereogramma di Schmidt (emisfero inferiore $n_z \le 0$, disco già di raggio 1, **istogrammi per zona `hist[zone][G*G]`** con privatizzazione in Shared Memory, assi `-X, +Y, +Z`).
+- **Divisione coppia (sicura per l'orale):** Fase 0 + 1 insieme; poi **Persona A = CPU SIMD + Kernel 2 CUDA**, **Persona B = Kernel 1 CUDA**, con code review incrociata obbligatoria.
+
+---
+
+## 4. Checklist Avanzamento Fasi
+- [x] Setup repository Git + GitHub (`3dAnalisys_capitan`)
+- [x] Estrazione `.las` e ispezione statistica (`preprocessing/inspect_las.py`)
+- [x] Roadmap tecnica completa e revisione incrociata (`docs/roadmap_tecnica.md` v2)
+- [x] Bozza mail di proposta ai docenti (`mail.txt`)
+- [ ] **Fase 0:** `build_range_image.py` (`.bin` + controllo RGB/aliasing) + `generate_synthetics.py`
+- [ ] **Fase 1:** Baseline C `-O3` (`seq/`) per Kernel 1 e Kernel 2 + validatore numerico
+- [ ] **Fase 2:** CPU SIMD (`simd/`, SoA + AVX2/FMA sul loop covarianza)
+- [ ] **Fase 3:** CUDA Naïve Kernel 1 (`cuda_v0_naive/`, AoS + profiling `ncu`)
+- [ ] **Fase 4:** Ottimizzazioni Kernel 1 (`v1` SoA → `v2` Shared Memory `16×16`/`32×8` + studio FP32/FP64/Rayleigh → eventuali `v3`/`v4`)
+- [ ] **Fase 4b:** Kernel 2 CUDA (`v0` atomiche globali → `v1` privatizzazione Shared Memory per zone)
+- [ ] **Fase 5:** Roofline Model Kernel 1 (`v0 → v2/v4` e al variare di `W`)
+- [ ] **Fase 6:** Ripartizione tempi (`Preprocessing`, `H2D`, `Kernel 1`, `Kernel 2`, `D2H`) per ogni `W` + Pinned Memory (+ eventuali CUDA Stream su `nsys`)
+- [ ] **Fase 7:** Scaling per crop (250K → 25M) e `W ∈ {5,9,15,21}` + Crossover point CPU SIMD vs GPU
+- [ ] **Fase 8:** Mappe geologiche, confronto multiscala, stereogrammi di Schmidt per zona e slide (12–13 min)
+
+---
+
+## 5. Log delle Sessioni
+
+### Sessione 1 — 2026-12-15 (Portatile, Linux)
+- **Setup & Git:** inizializzato repo su `main`, collegato remote SSH `git@github.com:sush-web/3dAnalisys_capitan.git`, primo commit (`3bb96b6`). Create cartelle base e `README.md` con registro trasparente AI.
+- **Ambiente Python:** estratto `dati_iniziali/ElCapitan_20220504_1800.las` (1.53 GB) e creato `.venv` con `laspy`, `numpy`, `matplotlib`, `pillow` (`preprocessing/requirements.txt`).
+- **Ispezione dati reali (`preprocessing/inspect_las.py` + verifiche mirate):**
+  - `59,003,461` punti totali (LAS 1.3, format 2); `X ∈ [-840.3, -1.06] m` (0 punti con `X ≥ 0`), `Y ∈ [-710.7, +569.7] m`, `Z ∈ [-5.7, +967.9] m`.
+  - `RGB` in formato `uint16` nel byte alto (`0..65280` → `>> 8`); `Intensity` sempre `0`.
+  - Distribuzione distanze nettamente bimodale: ~34M punti entro 300 m (prato/alberi, di cui 2,13M con `z > 30 m` = cime pini), quasi vuoto tra 300–500 m, ~24,8M punti di parete (`d > 400 m` & `z > 30 m`).
+  - Verificato impatto di `z > 30 m` oltre i 400 m: rimuove 2,819 punti di fondovalle (`Z` fino a `-4.8 m`), portando `φ_min` da `-0.68°` a `+3.39°` (~407 righe vuote risparmiate nella Range Image).
+  - Verificato confronto radiale `√(x²+y²) > 400` vs `-x > 400`: differenza di soli 9,716 punti (0.04%), ma il taglio radiale è invariante all'orientazione dello scanner e riusa `hypot(x, y)` già necessario per `φ`.
+- **Progettazione & Documentazione:** redatta bozza mail ai docenti; creata `docs/roadmap_tecnica.md` (v1), fatta revisionare criticamente (Claude Code) e aggiornata alla **v2** correggendo raggio stereogramma (= 1), comportamento diedri (curvatura non linearità), limite 48/64 KB shared memory su T4, bank conflict `16×16` vs `32×8`, definizione inclinazione, quoziente di Rayleigh, controllo aliasing, sintetici 3D a 700 m e divisione coppia bilanciata.
+- **Comprensione concetti:** chiarite coordinate `(X, Y, Z)` centrate sullo scanner, ruolo di `√(x²+y²)` per `φ` e ritaglio, e gestione punti scartati (modello 3D interattivo).
+
+### Sessione 2 — 2026-12-16 (Portatile, Linux)
+- Configurato flusso multi-dispositivo (portatile ↔ PC fisso): creato `STATUS.md`, riabilitato il tracciamento Git di `GEMINI.md` (tolto da `.gitignore`) e aggiunta regola di lettura/aggiornamento automatico di `STATUS.md` in `GEMINI.md`.
+
+---
+
+## 6. Note per Sincronizzazione tra Portatile e PC Fisso
+1. **File NON tracciati su Git (da preparare una sola volta sul PC fisso):**
+   - Copiare la cartella `dati_iniziali/` (contiene lo `.zip` da 785 MB / `.las` da 1.53 GB) nella root del progetto.
+   - Creare l'ambiente Python:
+     ```bash
+     python3 -m venv .venv
+     .venv/bin/pip install -r preprocessing/requirements.txt
+     ```
+   - I file `.bin` generati finiranno in `data_bin/` (anch'essa ignorata da Git: si rigenerano in pochi secondi con lo script di Fase 0 o si copiano su Drive/chiavetta).
+2. **Routine a inizio/fine sessione su entrambi i PC:**
+   - Inizio: `git pull` → leggere `STATUS.md` (alla prima sessione sul PC fisso compilare la riga hardware nella Sezione 2!).
+   - Fine: aggiornare `STATUS.md` → `git add ... && git commit -m "..." && git push`.
+3. **Prima della consegna ai docenti (4–5 giorni prima dell'esame):** ricordarsi di rimuovere o escludere dallo zip/tag di consegna eventuali file interni di coordinamento (`GEMINI.md`, `STATUS.md`, `mail.txt`, `revisione_roadmap_per_gemini.md`), mantenendo la dichiarazione trasparente sull'uso dell'AI in `README.md` e nelle slide.

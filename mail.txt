@@ -1,0 +1,15 @@
+Gentili Professori,
+
+siamo Mattia Oregioni (matr. 0001292241) e Tommaso Guerra (matr. 0001294783), iscritti al corso di Sistemi di Elaborazione Accelerata M. Vi scriviamo per proporre un'idea per il progetto d'esame, da svolgere in coppia, e chiedervi un parere.
+
+Partendo da un interesse comune, l'arrampicata, vorremmo analizzare la geometria di una parete rocciosa a partire da una scansione LiDAR terrestre reale: il dataset pubblico USGS della parete di El Capitan (DOI 10.5066/P1YT5RK3), con circa 25 milioni di punti sulla parete. Per ogni punto vorremmo stimare, su una finestra di vicini, la normale alla superficie, l'inclinazione e la planarità, a più scale, e ricavarne uno stereogramma delle orientazioni che evidenzi le famiglie di fratture.
+
+Poiché la scansione è acquisita da un unico punto di vista, pensiamo di riorganizzare i punti in un'immagine 2D. Il lavoro sulla GPU si articolerebbe in due kernel: il primo, che prevediamo dominante, calcola per ogni pixel la normale e le grandezze geometriche su una finestra di vicini di dimensione variabile (uno stencil 2D); il secondo calcola la densità delle normali sullo stereogramma per individuare le famiglie di fratture. Per entrambi vorremmo partire da una versione naïve e ottimizzarla in modo incrementale guidati dal profiling (accesso alla memoria, tiling in shared memory, analisi Roofline), fino ai trasferimenti con stream. Per il Modulo 1 affiancheremmo alla baseline sequenziale una versione SIMD.
+
+Vi sembra una proposta adatta al corso, o ci consigliate di restringere o modificare qualche parte?
+
+Grazie in anticipo per la disponibilità.
+
+Cordiali saluti,
+Mattia Oregioni (matr. 0001292241)
+Tommaso Guerra (matr. 0001294783)

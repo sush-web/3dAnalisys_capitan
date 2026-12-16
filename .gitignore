@@ -35,6 +35,3 @@ bin/
 *.swp
 *~
 .vscode/
-
-# Istruzioni locali agente AI
-GEMINI.md
